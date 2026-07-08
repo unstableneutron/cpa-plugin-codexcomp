@@ -611,8 +611,7 @@ func (fs *foldState) shouldContinue() bool {
 	if fs.terminal == nil {
 		return false
 	}
-	etype, _ := fs.terminal["type"].(string)
-	if etype != "response.completed" {
+	if !isContinuableTruncationTerminal(fs.terminal) {
 		return false
 	}
 	rt := reasoningTokens(fs.usage)
@@ -624,6 +623,35 @@ func (fs *foldState) shouldContinue() bool {
 		return false
 	}
 	return fs.roundNo <= fs.config.MaxContinue
+}
+
+func isContinuableTruncationTerminal(terminal map[string]any) bool {
+	etype, _ := terminal["type"].(string)
+	switch etype {
+	case "response.completed":
+		return true
+	case "response.incomplete":
+		return isLengthIncompleteTerminal(terminal)
+	default:
+		return false
+	}
+}
+
+func isLengthIncompleteTerminal(terminal map[string]any) bool {
+	response, _ := terminal["response"].(map[string]any)
+	details, _ := response["incomplete_details"].(map[string]any)
+	if details == nil {
+		details, _ = terminal["incomplete_details"].(map[string]any)
+	}
+	reason, _ := details["reason"].(string)
+	reason = strings.ToLower(strings.TrimSpace(reason))
+	switch reason {
+	case "length", "max_output_tokens", "max_completion_tokens", "output_token_limit", "output_tokens":
+		return true
+	default:
+		return strings.Contains(reason, "token") &&
+			(strings.Contains(reason, "max") || strings.Contains(reason, "limit") || strings.Contains(reason, "length"))
+	}
 }
 
 func (fs *foldState) stoppedReason() string {

@@ -196,6 +196,24 @@ func TestShouldContinue(t *testing.T) {
 	}
 }
 
+func TestShouldContinueLengthIncomplete(t *testing.T) {
+	fs := &foldState{
+		terminal: map[string]any{
+			"type": "response.incomplete",
+			"response": map[string]any{
+				"incomplete_details": map[string]any{"reason": "max_output_tokens"},
+			},
+		},
+		usage:          map[string]any{"output_tokens_details": map[string]any{"reasoning_tokens": float64(516)}},
+		roundReasoning: []map[string]any{{"encrypted_content": "abc"}},
+		config:         defaultFoldConfig(),
+	}
+	fs.roundNo = 1
+	if !fs.shouldContinue() {
+		t.Error("length-related response.incomplete should continue with 516 tokens and encrypted content")
+	}
+}
+
 func TestShouldContinueNoEnc(t *testing.T) {
 	fs := &foldState{
 		terminal:       map[string]any{"type": "response.completed"},
@@ -766,7 +784,7 @@ func TestProcessEventFailedNotContinued(t *testing.T) {
 	}
 }
 
-func TestProcessEventIncompleteNotContinued(t *testing.T) {
+func TestProcessEventIncompleteWithoutLengthReasonNotContinued(t *testing.T) {
 	fs := newFoldState(map[string]any{}, []any{}, rpcExecutorRequest{}, "")
 	fs.roundNo = 1
 
@@ -788,7 +806,37 @@ func TestProcessEventIncompleteNotContinued(t *testing.T) {
 	fs.processEvent(terminal, "")
 
 	if fs.shouldContinue() {
-		t.Error("response.incomplete should not trigger continuation even with 516 tokens and enc content")
+		t.Error("response.incomplete without a length reason should not trigger continuation")
+	}
+}
+
+func TestProcessEventIncompleteLengthTruncationContinued(t *testing.T) {
+	fs := newFoldState(map[string]any{}, []any{}, rpcExecutorRequest{}, "")
+	fs.config = defaultFoldConfig()
+	fs.roundNo = 1
+
+	fs.processEvent(map[string]any{
+		"type": "response.output_item.added", "output_index": float64(0),
+		"item": map[string]any{"type": "reasoning", "id": "rs_1"},
+	}, "")
+	fs.processEvent(map[string]any{
+		"type": "response.output_item.done", "output_index": float64(0),
+		"item": map[string]any{"type": "reasoning", "id": "rs_1", "encrypted_content": "abc"},
+	}, "")
+
+	usage := map[string]any{"output_tokens_details": map[string]any{"reasoning_tokens": float64(516)}}
+	terminal := map[string]any{
+		"type": "response.incomplete",
+		"response": map[string]any{
+			"incomplete_details": map[string]any{"reason": "max_output_tokens"},
+			"usage":              usage,
+		},
+	}
+	fs.processEvent(terminal, "")
+	fs.endRound(terminal, usage)
+
+	if !fs.shouldContinue() {
+		t.Error("response.incomplete length truncation should trigger continuation")
 	}
 }
 
