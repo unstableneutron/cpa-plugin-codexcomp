@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -387,7 +388,26 @@ const maxSSEBufferSize = 8 * 1024 * 1024
 // CPA's stream_read returns payload chunks without trailing newlines, so we
 // cannot rely on \n or \n\n to delimit SSE frames. We scan for "data:" prefixes
 // and balance JSON braces to find event boundaries instead.
+func (fs *foldState) processRawJSONEvents(payload []byte, streamID string) (map[string]any, bool, error) {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil, false, nil
+	}
+	var ev map[string]any
+	if err := json.Unmarshal(trimmed, &ev); err != nil {
+		return nil, true, fmt.Errorf("parse websocket JSON event: %w", err)
+	}
+	term, err := fs.processEvent(ev, streamID)
+	return term, true, err
+}
+
 func (fs *foldState) processAndEmit(payload []byte, streamID string) (map[string]any, error) {
+	if len(fs.sseBuffer) == 0 {
+		if term, handled, err := fs.processRawJSONEvents(payload, streamID); handled || err != nil {
+			return term, err
+		}
+	}
+
 	fs.sseBuffer = append(fs.sseBuffer, payload...)
 	if len(fs.sseBuffer) > maxSSEBufferSize {
 		return nil, fmt.Errorf("sse buffer exceeded %d bytes", maxSSEBufferSize)

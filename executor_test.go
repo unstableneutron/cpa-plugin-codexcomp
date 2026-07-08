@@ -1248,6 +1248,66 @@ func TestSSEChunkSplitAtDataPrefix(t *testing.T) {
 	}
 }
 
+func TestProcessAndEmitRawWebsocketJSONTerminal(t *testing.T) {
+	fs := &foldState{}
+	fs.roundNo = 1
+
+	created := []byte(`{"type":"response.created","response":{"id":"r1"}}`)
+	term, err := fs.processAndEmit(created, "")
+	if err != nil {
+		t.Fatalf("created error: %v", err)
+	}
+	if term != nil {
+		t.Fatal("response.created should not be terminal")
+	}
+	if fs.baseResponse == nil || fs.baseResponse["id"] != "r1" {
+		t.Fatalf("baseResponse should be set from raw websocket JSON, got %#v", fs.baseResponse)
+	}
+
+	completed := []byte(`{"type":"response.completed","response":{"id":"r1","usage":{"output_tokens_details":{"reasoning_tokens":516}}}}`)
+	term, err = fs.processAndEmit(completed, "")
+	if err != nil {
+		t.Fatalf("completed error: %v", err)
+	}
+	if term == nil {
+		t.Fatal("raw websocket response.completed should be terminal")
+	}
+	if fs.terminal == nil || fs.terminal["type"] != "response.completed" {
+		t.Fatalf("terminal = %#v", fs.terminal)
+	}
+	if got := reasoningTokens(fs.usage); got == nil || *got != 516 {
+		t.Fatalf("reasoning tokens = %v, want 516", got)
+	}
+}
+
+func TestProcessAndEmitRawWebsocketJSONIncompleteLengthContinues(t *testing.T) {
+	fs := newFoldState(map[string]any{}, []any{}, rpcExecutorRequest{}, "")
+	fs.config = defaultFoldConfig()
+	fs.roundNo = 1
+
+	_, err := fs.processAndEmit([]byte(`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1"}}`), "")
+	if err != nil {
+		t.Fatalf("reasoning added error: %v", err)
+	}
+	_, err = fs.processAndEmit([]byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","encrypted_content":"abc"}}`), "")
+	if err != nil {
+		t.Fatalf("reasoning done error: %v", err)
+	}
+
+	rawIncomplete := []byte(`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"output_tokens_details":{"reasoning_tokens":516}}}}`)
+	term, err := fs.processAndEmit(rawIncomplete, "")
+	if err != nil {
+		t.Fatalf("incomplete error: %v", err)
+	}
+	if term == nil {
+		t.Fatal("raw websocket response.incomplete should be terminal")
+	}
+	fs.endRound(term, fs.usage)
+	if !fs.shouldContinue() {
+		t.Fatal("raw websocket length-related response.incomplete should trigger continuation")
+	}
+}
+
 func TestStamp(t *testing.T) {
 	fs := &foldState{seq: 5}
 	ev := map[string]any{"type": "response.created"}
